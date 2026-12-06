@@ -17,3 +17,10 @@ class RunState(StrEnum):
 class Verdict(StrEnum):
     APPROVE = "approve"
     REJECT = "reject"
+
+
+class LoanState(StrEnum):
+    PROVISIONAL = "provisional"
+    HELD = "held"
+    RETURNED = "returned"
+    SUPERSEDED = "superseded"

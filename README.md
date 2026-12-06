@@ -104,4 +104,26 @@ Bradley–Terry 用两个谱架的系数差经 Logistic 链接得到先修概率
 
 本地开发使用 Python 3.11.2，容器构建时验证补丁版本。安装 `backend/requirements.txt` 并设置 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET` 后，在 `backend/` 执行 `uvicorn src.app:app` 及 `python -m src.worker`。也可以直接通过 Compose 验证完整工作流。
 
+## 备用架借还排程
+
+排练需要向设备库借备用谱架。各声部把试用架两两比，用比票分别拟合每副备用架**胜过本声部标准架**的概率；每个声部独立拟合一个带 L2 收缩、系数中心化的 Bradley–Terry 模型，标准架系数固定为零基准，故标准架自身概率恒为 0.5。
+
+排程以排练时段为单位，把"场次—备用架"构造成二分图，用 `scipy.optimize.linear_sum_assignment` 求最大权匹配，边权即该场次所属声部拟合出的概率，使整场借约的概率总和最高。承诺过的场次（`promised=true`）是硬约束，必须借到架，否则整次登记/重排以 `422 schedule_infeasible` 拒绝；未承诺场次借不到架时进入 `unmatched_event_ids`，可在后续重排中串换。同一时段一副架只借一场，不同时段可重复出借。
+
+借约是只追加的状态机：重排只把 `provisional`（待签收）借约置为 `superseded` 并写入新约，历史行保留以便回读；签收（`collect`）把借约转为 `held`，此后原架一直占到归还（`return`），重排不得改派。晚到的加场通过 `POST /api/stand-loans/sessions` 登记后立即参加全局重排。所有改派、签收、归还都在同一把事务级咨询锁（`pg_advisory_xact_lock`）内串行化，改派与签收并发时先提交的一笔生效，后到者凭 `expected_stand`/`expected_version` 得到 `409 stand_reassigned` 或 `version_conflict`。
+
+| 接口 | 作用 |
+|---|---|
+| `PUT /api/stand-loans/sections/{section}` | 登记声部及其标准架（analyst） |
+| `POST /api/stand-loans/votes` | 批量录入两两比票（analyst） |
+| `GET /api/stand-loans/probabilities` | 回读各声部每副架胜过标准架的拟合概率 |
+| `POST /api/stand-loans/sessions` | 登记排练场次（时段、声部、是否承诺），立即全局重排（analyst） |
+| `POST /api/stand-loans/replan` | 用最新比票与场次手动全局重排（analyst） |
+| `POST /api/stand-loans/sessions/{event_id}/collect` | 签收借约，可带 `expected_stand`/`expected_version` 乐观校验（reviewer） |
+| `POST /api/stand-loans/sessions/{event_id}/return` | 归还已签收架（reviewer） |
+| `GET /api/stand-loans/loans` | 回读每笔借约的时段、架号、当时冻结的概率与状态 |
+| `GET /api/stand-loans/plan` | 当前有效借约、概率总和与未匹配场次 |
+
+`GET /api/stand-loans/loans` 的每一行都带 `time_slot`、`stand_id`、`probability`（改派时按当时拟合冻结，不随后续重排变化）、`state` 与 `version`，满足"回读每次借约的时段、架号和当时的概率"。演示数据由 `SEED_DEMO=true` 自动装载两个声部、比票和跨两个时段的场次，并生成首批借约。
+
 License: MIT
